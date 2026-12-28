@@ -26,6 +26,7 @@
       <a href="#about">About</a>
       <a href="#products">Products</a>
       <a href="#contact">Contact</a>
+      <a href="#dashboard">Dashboard</a>
     </nav>
   </header>
 
@@ -134,6 +135,22 @@
         <a class="btn btn-primary" href="mailto:erpsolutionsph@gmail.com">Email Us</a>
       </div>
     </section>
+
+    <section id="dashboard" class="section dashboard-section">
+      <div class="section-header">
+        <p class="section-eyebrow">Quotation dashboard</p>
+        <h2>Product inquiries and created quotations</h2>
+      </div>
+      <div class="dashboard-stats">
+        <div class="dashboard-stat"><strong id="inventory-count">0</strong><span>Saved products</span></div>
+        <div class="dashboard-stat"><strong id="inquiry-count">0</strong><span>Product inquiries</span></div>
+        <div class="dashboard-stat"><strong id="quotation-count">0</strong><span>Quotations created</span></div>
+      </div>
+      <div class="dashboard-grid">
+        <article class="dashboard-card"><div class="dashboard-card-header"><h3>Product inquiries</h3><button class="dashboard-clear" id="clear-inquiries" type="button">Clear</button></div><div class="dashboard-table-wrap"><table class="dashboard-table"><thead><tr><th>Date</th><th>Product</th><th>Customer</th><th>Contact</th><th>Location</th></tr></thead><tbody id="inquiry-table-body"><tr><td colspan="5">No product inquiries yet.</td></tr></tbody></table></div></article>
+        <article class="dashboard-card"><div class="dashboard-card-header"><h3>Created quotations</h3><button class="dashboard-clear" id="clear-quotations" type="button">Clear</button></div><div class="dashboard-table-wrap"><table class="dashboard-table"><thead><tr><th>Date</th><th>Quotation</th><th>Customer</th><th>Items</th><th>Total</th></tr></thead><tbody id="quotation-table-body"><tr><td colspan="5">No quotations created yet.</td></tr></tbody></table></div></article>
+      </div>
+    </section>
   </main>
 
   <div class="modal-overlay hidden" id="quote-modal" aria-hidden="true">
@@ -156,13 +173,24 @@
             </div>
           </div>
           <form class="quote-form" onsubmit="return false;">
+            <div class="quote-number-note">
+              <strong>Quotation No.</strong>
+              <span id="quote-number-preview">ERP########</span>
+              <small>Automatically generated for each new quotation. ERP + the last eight digits of the creation timestamp.</small>
+            </div>
             <label>
               Product
-              <select id="quote-product"></select>
+              <select id="quote-product">
+                <option value="" selected disabled>Select a product</option>
+              </select>
             </label>
             <label>
               Quantity
               <input id="quote-quantity" type="number" min="1" value="1" />
+            </label>
+            <label>
+              Unit of Measure (UOM)
+              <input id="quote-uom" type="text" value="PCS" placeholder="e.g. PCS, SET, UNIT" />
             </label>
             <label>
               Customer / Company
@@ -176,7 +204,35 @@
               Delivery Location
               <input id="quote-delivery-location" type="text" placeholder="e.g. San Pedro, Laguna" />
             </label>
+            <label>
+              Payment Terms
+              <input id="quote-payment-terms" type="text" value="" placeholder="e.g. COD, 30 Days" />
+            </label>
+            <label>
+              Ship Via
+              <input id="quote-ship-via" type="text" value="" placeholder="e.g. Courier, Pick-up" />
+            </label>
+            <label>
+              Warranty
+              <input id="quote-warranty" type="text" value="1 Year" placeholder="e.g. 1 Year" />
+            </label>
             <button class="btn btn-primary" id="add-quote-item" type="button">Add to Quote</button>
+
+            <div class="custom-product-section">
+              <p class="custom-product-title">Product not in inventory?</p>
+              <label>
+                New product name
+                <input id="custom-product-name" type="text" placeholder="Enter product name or specifications" />
+              </label>
+              <label>
+                Unit amount (₱)
+                <input id="custom-product-price" type="number" min="0" step="0.01" placeholder="0.00" />
+              </label>
+              <div class="custom-product-actions">
+                <button class="btn btn-secondary" id="add-custom-quote-item" type="button">Add Custom Product</button>
+                <button class="btn btn-primary" id="save-custom-product" type="button">Save &amp; Add to Inventory</button>
+              </div>
+            </div>
           </form>
         </div>
         <div class="modal-right">
@@ -192,6 +248,7 @@
                 <tr>
                   <th>Item</th>
                   <th>Qty</th>
+                  <th>UOM</th>
                   <th>Unit Price</th>
                   <th>Line Total</th>
                   <th></th>
