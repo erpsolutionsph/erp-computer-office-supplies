@@ -609,6 +609,8 @@ main {
     width: 100%;
     justify-content: flex-start;
   }
+
+  .dashboard-content { padding: 1rem; }
 }
 
 .quote-number-note {
@@ -666,4 +668,49 @@ main {
 .dashboard-table th, .dashboard-table td { padding: 0.75rem; border-bottom: 1px solid rgba(148,163,184,0.12); text-align: left; }
 .dashboard-table th { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; }
 .dashboard-table td { color: var(--text); font-size: 0.9rem; }
-@media (max-width: 650px) { .dashboard-stats { grid-template-columns: 1fr; } }
+.nav-link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.nav-link-button:hover { color: var(--text); }
+.dashboard-modal { width: min(1200px, 100%); }
+.dashboard-content { padding: 1.25rem 1.8rem 1.8rem; }
+.dashboard-section { margin-top: 0; }
+.dashboard-card { min-width: 0; }
+.dashboard-table-wrap { overflow-x: auto; }
+
+.app-shell.hidden { display: none; }
+.auth-gate {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: radial-gradient(circle at top right, rgba(14,165,233,.16), transparent 36%), #07101f;
+}
+.auth-gate[hidden] { display: none; }
+.auth-card {
+  width: min(430px, 100%);
+  padding: clamp(1.5rem, 5vw, 2.5rem);
+  border: 1px solid rgba(148,163,184,.18);
+  border-radius: 28px;
+  background: #0b1527;
+  box-shadow: 0 30px 90px rgba(0,0,0,.36);
+}
+.auth-logo { display: block; width: 138px; height: 46px; object-fit: contain; margin-bottom: 1.75rem; }
+.auth-card h1 { margin: .3rem 0 .4rem; color: #f8fafc; font-size: 1.85rem; }
+.auth-intro { color: var(--muted); margin: 0 0 1.5rem; }
+.auth-form { display: grid; gap: .65rem; }
+.auth-form label { margin-top: .45rem; color: #e2e8f0; font-weight: 700; }
+.auth-form input, .auth-form select {
+  width: 100%; min-height: 48px; padding: .8rem .9rem;
+  border: 1px solid rgba(148,163,184,.24); border-radius: 13px;
+  color: #f8fafc; background: #111d31; font: inherit;
+}
+.auth-form .btn { width: 100%; margin-top: .8rem; }
+.auth-message { min-height: 1.25rem; color: #93c5fd; font-size: .9rem; }
+.auth-message.error { color: #fca5a5; }
+.admin-session-label { color: #e2e8f0; font-size: .88rem; font-weight: 700; }

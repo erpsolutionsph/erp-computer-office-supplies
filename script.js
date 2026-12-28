@@ -7,24 +7,205 @@ const baseQuoteProducts = [
   { name: 'USB To serials', price: 1600, description: 'DT-5002A DTECH USB to RS232 Serial Cable — reliable legacy device connectivity', image: 'assets/webcam-2.jpg' }
 ];
 
-const INVENTORY_KEY = 'erpSavedInventory';
-const INQUIRY_KEY = 'erpProductInquiries';
-const QUOTATION_KEY = 'erpCreatedQuotations';
-function readStoredArray(key) {
-  try { return JSON.parse(localStorage.getItem(key) || '[]'); }
-  catch (_) { return []; }
-}
-
-let savedInventory = readStoredArray(INVENTORY_KEY);
-let quoteProducts = [...baseQuoteProducts, ...savedInventory.map(item => ({ ...item, saved: true }))];
-let inquiries = readStoredArray(INQUIRY_KEY);
-let quotations = readStoredArray(QUOTATION_KEY);
+let savedInventory = [];
+let quoteProducts = [...baseQuoteProducts];
+let inquiries = [];
+let quotations = [];
+let adminActivities = [];
+let currentAdmin = null;
+let supabaseClient = null;
+let quoteBuilderBound = false;
 
 const quoteState = {
   items: [], customerName: '', customerContact: '', deliveryLocation: '',
-  paymentTerms: '', shipVia: '', warranty: '1 Year', quoteNumber: ''
+  paymentTerms: '', shipVia: '', warranty: '1 Year', quoteNumber: '', savedRecordId: null, conformedBy: ''
 };
 let quoteLogoDataUrl = null;
+
+const adminLoginAliases = {
+  'Emmark Reyes': 'emmark.reyes@admins.erp.invalid',
+  'Jeffrey Ponce': 'jeffrey.ponce@admins.erp.invalid',
+  'Ralph Frisnedi': 'ralph.frisnedi@admins.erp.invalid'
+};
+
+function setAuthMessage(message, isError = false) {
+  const element = document.getElementById('auth-message');
+  if (!element) return;
+  element.textContent = message;
+  element.classList.toggle('error', isError);
+}
+
+function lockAdminApp(message = '') {
+  currentAdmin = null;
+  const shell = document.getElementById('app-shell');
+  const gate = document.getElementById('auth-gate');
+  if (shell) {
+    shell.classList.add('hidden');
+    shell.setAttribute('aria-hidden', 'true');
+  }
+  if (gate) gate.hidden = false;
+  if (message) setAuthMessage(message);
+}
+
+async function loadSupabaseSdk() {
+  if (window.supabase?.createClient) return;
+  await new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('Could not load secure sign-in library. Check your internet connection.'));
+    document.head.appendChild(script);
+  });
+  if (!window.supabase?.createClient) throw new Error('Secure sign-in library did not initialize.');
+}
+
+async function resolveAdminProfile(user, expectedUsername = '') {
+  const { data, error } = await supabaseClient
+    .from('admin_profiles')
+    .select('id, username, full_name, is_active')
+    .eq('id', user.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data || !data.is_active || (expectedUsername && data.username !== expectedUsername)) {
+    throw new Error('This account is not enabled for ERP administrator access.');
+  }
+  return data;
+}
+
+async function logAdminActivity(activity) {
+  if (!supabaseClient || !currentAdmin) return;
+  const { data, error } = await supabaseClient
+    .from('admin_activity')
+    .insert({ admin_id: currentAdmin.id, activity })
+    .select('*, admin_profiles(full_name)')
+    .single();
+  if (error) throw error;
+  adminActivities.unshift(data);
+  adminActivities = adminActivities.slice(0, 200);
+  renderDashboard();
+}
+
+async function loadSharedAdminData() {
+  const [productsResult, inquiriesResult, quotesResult, activityResult] = await Promise.all([
+    supabaseClient.from('inventory_products').select('*').order('created_at', { ascending: false }),
+    supabaseClient.from('product_inquiries').select('*, admin_profiles(full_name)').order('created_at', { ascending: false }).limit(200),
+    supabaseClient.from('quotations').select('*, admin_profiles(full_name)').order('created_at', { ascending: false }).limit(200),
+    supabaseClient.from('admin_activity').select('*, admin_profiles(full_name)').order('created_at', { ascending: false }).limit(200)
+  ]);
+  for (const result of [productsResult, inquiriesResult, quotesResult, activityResult]) {
+    if (result.error) throw result.error;
+  }
+  savedInventory = productsResult.data || [];
+  quoteProducts = [...baseQuoteProducts, ...savedInventory.map(item => ({
+    name: item.name, price: Number(item.price), description: item.description || 'Saved inventory product', image: item.image_url || 'assets/logo.svg', saved: true
+  }))];
+  inquiries = inquiriesResult.data || [];
+  quotations = quotesResult.data || [];
+  adminActivities = activityResult.data || [];
+  renderQuoteProducts();
+  renderDashboard();
+}
+
+async function enterAdminApp(user, expectedUsername = '') {
+  const profile = await resolveAdminProfile(user, expectedUsername);
+  currentAdmin = profile;
+    quoteState.conformedBy = profile.full_name || currentAdmin?.full_name || '';
+  const shell = document.getElementById('app-shell');
+  const gate = document.getElementById('auth-gate');
+  if (shell) {
+    shell.classList.remove('hidden');
+    shell.setAttribute('aria-hidden', 'false');
+  }
+  if (gate) gate.hidden = true;
+  const adminLabel = document.getElementById('admin-session-label');
+  if (adminLabel) adminLabel.textContent = `Signed in: ${profile.full_name}`;
+  try {
+    await loadSharedAdminData();
+  } catch (dataError) {
+    if (shell) {
+      shell.classList.add('hidden');
+      shell.setAttribute('aria-hidden', 'true');
+    }
+    if (gate) gate.hidden = false;
+    currentAdmin = null;
+    throw new Error(`Could not load the shared ERP data: ${dataError.message}`);
+  }
+  initQuoteBuilder();
+  try { await logAdminActivity('Accessed ERP website'); }
+  catch (activityError) { console.warn('Admin activity logging unavailable:', activityError); }
+  setAuthMessage('');
+}
+
+async function handleAdminLogin(event) {
+  event.preventDefault();
+  const username = document.getElementById('admin-username')?.value;
+  const password = document.getElementById('admin-password')?.value || '';
+  const email = adminLoginAliases[username];
+  const submit = document.getElementById('admin-login-submit');
+  if (!email || !password) {
+    setAuthMessage('Select your username and enter your password.', true);
+    return;
+  }
+  if (!supabaseClient) {
+    setAuthMessage('Secure admin access is not configured yet. Ask the site owner to finish Supabase setup.', true);
+    return;
+  }
+
+  if (submit) submit.disabled = true;
+  setAuthMessage('Signing in securely…');
+  const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  if (error || !data.user) {
+    if (submit) submit.disabled = false;
+    setAuthMessage('Username or password is incorrect.', true);
+    return;
+  }
+  try {
+    await enterAdminApp(data.user, username);
+    document.getElementById('admin-password').value = '';
+  } catch (profileError) {
+    await supabaseClient.auth.signOut();
+    if (submit) submit.disabled = false;
+    setAuthMessage(profileError.message || 'This admin account is not set up.', true);
+  }
+}
+
+async function initializeAdminAuth() {
+  const form = document.getElementById('admin-login-form');
+  form?.addEventListener('submit', handleAdminLogin);
+  document.getElementById('admin-signout')?.addEventListener('click', async () => {
+    try { await logAdminActivity('Signed out'); } catch (error) { console.warn('Could not log sign out:', error); }
+    if (supabaseClient) await supabaseClient.auth.signOut();
+    lockAdminApp('You have been signed out.');
+  });
+
+  const config = window.ERP_SUPABASE_CONFIG;
+  if (!config?.url || !config?.anonKey) {
+    setAuthMessage('Secure sign-in setup is required before admins can access the site.', true);
+    return;
+  }
+  try {
+    await loadSupabaseSdk();
+    supabaseClient = window.supabase.createClient(config.url, config.anonKey, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+    });
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || !session) lockAdminApp();
+    });
+    const { data, error } = await supabaseClient.auth.getSession();
+    if (error) throw error;
+    if (data.session?.user) {
+      try { await enterAdminApp(data.session.user); }
+      catch (profileError) {
+        await supabaseClient.auth.signOut();
+        setAuthMessage(profileError.message || 'This admin account is not set up.', true);
+      }
+    } else {
+      setAuthMessage('Enter your administrator credentials to continue.');
+    }
+  } catch (error) {
+    setAuthMessage(error.message || 'Secure sign-in is unavailable. Please try again.', true);
+  }
+}
 
 function formatCurrency(value) {
   return new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', minimumFractionDigits: 2 }).format(value);
@@ -51,7 +232,7 @@ function updateProductPreview() {
 
   const image = document.getElementById('quote-product-image');
   if (image) {
-    image.src = product?.image || 'assets/logo.jpg';
+    image.src = product?.image || 'assets/logo.svg';
     image.alt = product?.name || 'Select a product';
   }
   const name = document.getElementById('quote-product-name');
@@ -63,15 +244,18 @@ function updateProductPreview() {
 }
 
 function updateQuoteMetadata() {
+  const previousMetadata = [quoteState.customerName, quoteState.customerContact, quoteState.deliveryLocation, quoteState.paymentTerms, quoteState.shipVia, quoteState.warranty].join('\u0000');
   quoteState.customerName = document.getElementById('quote-customer-name')?.value.trim() || '';
   quoteState.customerContact = document.getElementById('quote-customer-contact')?.value.trim() || '';
   quoteState.deliveryLocation = document.getElementById('quote-delivery-location')?.value.trim() || '';
   quoteState.paymentTerms = document.getElementById('quote-payment-terms')?.value.trim() || '';
   quoteState.shipVia = document.getElementById('quote-ship-via')?.value.trim() || '';
   quoteState.warranty = document.getElementById('quote-warranty')?.value.trim() || '';
+  const currentMetadata = [quoteState.customerName, quoteState.customerContact, quoteState.deliveryLocation, quoteState.paymentTerms, quoteState.shipVia, quoteState.warranty].join('\u0000');
+  if (quoteState.savedRecordId && previousMetadata !== currentMetadata) resetQuotationIdentity();
 
   const numberPreview = document.getElementById('quote-number-preview');
-  if (numberPreview) numberPreview.textContent = generateQuoteNumber();
+  if (numberPreview) numberPreview.textContent = quoteState.quoteNumber || 'Assigned when quotation is created';
 
   const preparedFor = document.getElementById('quote-prepared-for');
   if (preparedFor) preparedFor.textContent = quoteState.customerName || 'Enter customer details above';
@@ -107,7 +291,7 @@ function renderQuoteItems() {
     remove.type = 'button';
     remove.className = 'quote-item-remove';
     remove.textContent = 'Remove';
-    remove.addEventListener('click', () => { quoteState.items.splice(index, 1); renderQuoteItems(); });
+    remove.addEventListener('click', () => { resetQuotationIdentity(); quoteState.items.splice(index, 1); renderQuoteItems(); });
     action.appendChild(remove);
     row.appendChild(action);
     tbody.appendChild(row);
@@ -118,7 +302,7 @@ function renderQuoteItems() {
   updateQuoteMetadata();
 }
 
-function addQuoteItem() {
+async function addQuoteItem() {
   const name = document.getElementById('quote-product')?.value;
   const quantity = parseInt(document.getElementById('quote-quantity')?.value || '0', 10);
   const uom = document.getElementById('quote-uom')?.value.trim() || 'PCS';
@@ -131,12 +315,14 @@ function addQuoteItem() {
     alert('Please enter a quantity of at least 1.');
     return;
   }
+  resetQuotationIdentity();
   quoteState.items.push({ name: product.name, price: product.price, quantity, uom });
   renderQuoteItems();
-  recordInquiry(product.name);
+  try { await recordInquiry(product.name, quantity, uom); }
+  catch (error) { console.error(error); alert('Product was added to this quote, but the inquiry could not be saved to the shared dashboard.'); }
 }
 
-function getCustomProduct(saveToInventory) {
+async function getCustomProduct(saveToInventory) {
   const name = document.getElementById('custom-product-name')?.value.trim();
   const price = Number(document.getElementById('custom-product-price')?.value);
   const quantity = parseInt(document.getElementById('quote-quantity')?.value || '0', 10);
@@ -154,34 +340,52 @@ function getCustomProduct(saveToInventory) {
     return null;
   }
 
-  const product = { name, price, description: 'Custom product', image: 'assets/logo.jpg' };
+  const product = { name, price, description: 'Custom product', image: 'assets/logo.svg' };
   if (saveToInventory) {
     const exists = quoteProducts.some(item => item.name.toLowerCase() === name.toLowerCase());
     if (exists) {
       alert('A product with this name is already in the inventory.');
       return null;
     }
-    savedInventory.push(product);
-    localStorage.setItem(INVENTORY_KEY, JSON.stringify(savedInventory));
-    quoteProducts = [...baseQuoteProducts, ...savedInventory];
+    const { data, error } = await supabaseClient
+      .from('inventory_products')
+      .insert({ name: product.name, price: product.price, description: product.description, image_url: product.image, created_by: currentAdmin.id })
+      .select('*')
+      .single();
+    if (error) {
+      alert(error.message.includes('duplicate') ? 'A product with this name is already saved.' : 'Could not save product to shared inventory. Please try again.');
+      return null;
+    }
+    savedInventory.unshift(data);
+    quoteProducts = [...baseQuoteProducts, ...savedInventory.map(item => ({ name: item.name, price: Number(item.price), description: item.description, image: item.image_url, saved: true }))];
     renderQuoteProducts();
+    renderDashboard();
   }
   return { product, quantity, uom };
 }
 
-function addCustomQuoteItem(saveToInventory = false) {
-  const custom = getCustomProduct(saveToInventory);
+async function addCustomQuoteItem(saveToInventory = false) {
+  const custom = await getCustomProduct(saveToInventory);
   if (!custom) return;
+  resetQuotationIdentity();
   quoteState.items.push({ name: custom.product.name, price: custom.product.price, quantity: custom.quantity, uom: custom.uom });
   renderQuoteItems();
-  recordInquiry(custom.product.name);
+  try { await recordInquiry(custom.product.name, custom.quantity, custom.uom); }
+  catch (error) { console.error(error); alert('Product was added to this quote, but the inquiry could not be saved to the shared dashboard.'); }
   if (saveToInventory) alert('Product saved to inventory and added to the quotation.');
 }
 
 function clearQuote() {
   quoteState.items = [];
-  quoteState.quoteNumber = '';
+  resetQuotationIdentity();
   renderQuoteItems();
+}
+
+function resetQuotationIdentity() {
+  quoteState.quoteNumber = '';
+  quoteState.savedRecordId = null;
+  const preview = document.getElementById('quote-number-preview');
+  if (preview) preview.textContent = 'Assigned when quotation is created';
 }
 
 function openQuoteModal() {
@@ -189,6 +393,7 @@ function openQuoteModal() {
   if (!modal) return;
   modal.classList.remove('hidden');
   modal.setAttribute('aria-hidden', 'false');
+  updateQuoteMetadata();
 }
 
 function closeQuoteModal() {
@@ -215,10 +420,19 @@ async function emailQuote() {
     return;
   }
 
+  try { await ensureQuoteNumber(); }
+  catch (error) { alert('Could not reserve a quotation number. Please try again.'); return; }
+  await quoteLogoPromise;
   const doc = buildPdfQuote();
   if (!doc) return;
 
-  recordQuotation();
+  try {
+    await recordQuotation();
+  } catch (error) {
+    alert('Could not save the quotation to the shared dashboard. Please retry.');
+    console.error(error);
+    return;
+  }
 
   const filename = `ERP-Quotation-${new Date().toISOString().slice(0, 10)}.pdf`;
 
@@ -263,6 +477,46 @@ function drawWrappedText(doc, text, x, y, maxWidth, lineHeight) {
   return y + lines.length * lineHeight;
 }
 
+let quoteLogoPromise = Promise.resolve();
+
+function loadQuoteLogo() {
+  quoteLogoPromise = new Promise(resolve => {
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth || image.width;
+        canvas.height = image.naturalHeight || image.height;
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        quoteLogoDataUrl = canvas.toDataURL('image/png');
+      } catch (_) {
+        quoteLogoDataUrl = null;
+      }
+      resolve();
+    };
+    image.onerror = () => { quoteLogoDataUrl = null; resolve(); };
+    image.src = 'assets/logo.svg';
+  });
+}
+
+function drawPesoAmount(doc, amount, rightX, y, fontSize = 8) {
+  const value = Number(amount || 0).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  doc.setFontSize(fontSize);
+  const valueWidth = doc.getTextWidth(value);
+  const symbolX = rightX - valueWidth - 10;
+  const symbolY = y;
+  doc.text('P', symbolX, symbolY);
+  const pWidth = doc.getTextWidth('P');
+  doc.setLineWidth(0.65);
+  doc.line(symbolX + 0.2, symbolY - fontSize * 0.36, symbolX + pWidth - 0.2, symbolY - fontSize * 0.36);
+  doc.line(symbolX + 0.2, symbolY - fontSize * 0.08, symbolX + pWidth - 0.2, symbolY - fontSize * 0.08);
+  doc.text(value, rightX - 5, y, { align: 'right' });
+}
+
 function buildTemplatePdfQuote() {
   if (!window.jspdf?.jsPDF) {
     alert('The PDF tool could not load. Please refresh and try again.');
@@ -290,17 +544,17 @@ function buildTemplatePdfQuote() {
   doc.setLineWidth(1);
 
   if (quoteLogoDataUrl) {
-    try { doc.addImage(quoteLogoDataUrl, 'JPEG', margin, 24, 70, 70); } catch (_) {}
+    try { doc.addImage(quoteLogoDataUrl, 'PNG', margin + 8, 32, 66, 22); } catch (_) {}
   }
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('ERP COMPUTER & OFFICE', margin + 82, 49);
-  doc.text('SUPPLIES SERVICES', margin + 82, 69);
+  doc.setFontSize(13);
+  doc.text('ERP COMPUTER & OFFICE', margin + 84, 48);
+  doc.text('SUPPLIES SERVICES', margin + 84, 66);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text('Technology  |  Office Equipment  |  Support', margin + 82, 88);
+  doc.setFontSize(8);
+  doc.text('Technology  |  Office Equipment  |  Support', margin + 84, 84);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(22);
@@ -325,14 +579,7 @@ function buildTemplatePdfQuote() {
   doc.setFontSize(8);
   doc.text(`Contact: ${quoteState.customerContact || 'Not specified'}`, left + 82, y + 14);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text('DELIVERY LOCATION', left, y + 42);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(quoteState.deliveryLocation || 'Not specified', left + 82, y + 42);
-
-  y = 185;
+  y = 176;
   const third = (right - left) / 3;
   const boxes = [
     ['DELIVERY LOCATION', quoteState.deliveryLocation || 'Not specified'],
@@ -342,17 +589,18 @@ function buildTemplatePdfQuote() {
   boxes.forEach((box, index) => {
     const x = left + index * third;
     doc.setFillColor(255, 255, 255);
-    doc.rect(x, y, third, 38, 'S');
+    doc.rect(x, y, third, 48, 'S');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
     doc.setTextColor(...text);
     doc.text(box[0], x + 7, y + 12);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
-    doc.text(doc.splitTextToSize(box[1], third - 14), x + 7, y + 27);
+    const boxLines = doc.splitTextToSize(box[1], third - 14).slice(0, 2);
+    doc.text(boxLines, x + 7, y + 29, { lineHeightFactor: 1.1 });
   });
 
-  y += 58;
+  y += 66;
   const cols = [
     { label: 'NO.', x: left, w: 28, align: 'center' },
     { label: 'ITEM DESCRIPTION', x: left + 28, w: 205, align: 'left' },
@@ -392,9 +640,9 @@ function buildTemplatePdfQuote() {
       doc.text(doc.splitTextToSize(item.name, 195), cols[1].x + 5, y + index * rowHeight + 20);
       doc.text(String(item.quantity), cols[2].x + cols[2].w / 2, y + index * rowHeight + 21, { align: 'center' });
       doc.text(item.uom || 'PCS', cols[3].x + cols[3].w / 2, y + index * rowHeight + 21, { align: 'center' });
-      doc.text(formatCurrency(item.price), cols[4].x + cols[4].w - 5, y + index * rowHeight + 21, { align: 'right' });
+      drawPesoAmount(doc, item.price, cols[4].x + cols[4].w, y + index * rowHeight + 21, 7.5);
       doc.setFont('helvetica', 'bold');
-      doc.text(formatCurrency(lineTotal), cols[5].x + cols[5].w - 5, y + index * rowHeight + 21, { align: 'right' });
+      drawPesoAmount(doc, lineTotal, cols[5].x + cols[5].w, y + index * rowHeight + 21, 7.5);
     }
 
     // vertical column borders
@@ -409,7 +657,7 @@ function buildTemplatePdfQuote() {
   doc.setTextColor(...text);
   doc.text('TOTAL AMOUNT', right - 155, y + 22);
   doc.setFontSize(11);
-  doc.text(formatCurrency(grandTotal), right - 5, y + 22, { align: 'right' });
+  drawPesoAmount(doc, grandTotal, right, y + 22, 11);
 
   y += 54;
   doc.rect(left, y, 205, 36, 'S');
@@ -424,7 +672,9 @@ function buildTemplatePdfQuote() {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.text('CONFORMED BY:', left + 7, y + 14);
-  doc.line(left + 105, y + 31, right - 220, y + 31);
+  doc.setFont('helvetica', 'bold');
+  doc.text(quoteState.conformedBy || currentAdmin?.full_name || '', left + 82, y + 14);
+  doc.setFont('helvetica', 'normal');
   doc.text('NAME & SIGNATURE:', left + 7, y + 36);
   doc.line(right - 220, y + 31, right - 120, y + 31);
   doc.text('DATE:', right - 110, y + 36);
@@ -450,9 +700,18 @@ async function downloadQuote() {
     return;
   }
 
+  try { await ensureQuoteNumber(); }
+  catch (error) { alert('Could not reserve a quotation number. Please try again.'); return; }
+  await quoteLogoPromise;
   const doc = buildPdfQuote();
   if (!doc) return;
-  recordQuotation();
+  try {
+    await recordQuotation();
+  } catch (error) {
+    alert('Could not save the quotation to the shared dashboard. Please retry.');
+    console.error(error);
+    return;
+  }
   const filename = `ERP-Quotation-${new Date().toISOString().slice(0, 10)}.pdf`;
 
   try {
@@ -512,28 +771,11 @@ async function downloadQuote() {
   }
 }
 
-function loadQuoteLogo() {
-  const image = new Image();
-  image.crossOrigin = 'anonymous';
-  image.onload = () => {
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = image.naturalWidth || image.width;
-      canvas.height = image.naturalHeight || image.height;
-      const context = canvas.getContext('2d');
-      context.drawImage(image, 0, 0);
-      quoteLogoDataUrl = canvas.toDataURL('image/jpeg', 0.92);
-    } catch (_) {
-      quoteLogoDataUrl = null;
-    }
-  };
-  image.src = 'assets/logo.jpg';
-}
-
 function initQuoteBuilder() {
   // Prevent duplicate execution from both DOMContentLoaded and load events
-  if (isQuoteBuilderInitialized) return;
+  if (isQuoteBuilderInitialized || quoteBuilderBound) return;
   isQuoteBuilderInitialized = true;
+  quoteBuilderBound = true;
 
   renderQuoteProducts();
   renderQuoteItems();
@@ -564,17 +806,14 @@ function initQuoteBuilder() {
   bindEvent('quote-ship-via', 'input', updateQuoteMetadata);
   bindEvent('quote-warranty', 'input', updateQuoteMetadata);
   bindEvent('quote-uom', 'input', updateQuoteMetadata);
-  bindEvent('clear-inquiries', 'click', () => {
-    inquiries = [];
-    localStorage.setItem(INQUIRY_KEY, '[]');
-    renderDashboard();
-  });
-  bindEvent('clear-quotations', 'click', () => {
-    quotations = [];
-    localStorage.setItem(QUOTATION_KEY, '[]');
-    renderDashboard();
-  });
-
+  bindEvent('open-dashboard-modal', 'click', openDashboardModal);
+  bindEvent('close-dashboard-modal', 'click', closeDashboardModal);
+  const dashboardOverlay = document.getElementById('dashboard-modal');
+  if (dashboardOverlay) {
+    dashboardOverlay.addEventListener('click', event => {
+      if (event.target === event.currentTarget) closeDashboardModal();
+    });
+  }
   const closeBtn = document.getElementById('close-quote-modal');
   if (closeBtn) {
     closeBtn.addEventListener('click', () => {
@@ -594,48 +833,93 @@ function initQuoteBuilder() {
       }
     });
   }
+
+  // Close dashboard modal on Escape key
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      const modal = document.getElementById('dashboard-modal');
+      if (modal && !modal.classList.contains('hidden')) {
+        event.preventDefault();
+        closeDashboardModal();
+      }
+    }
+  });
 }
 
-// Secure execution wrapper
 if (typeof document !== 'undefined') {
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initQuoteBuilder);
+    document.addEventListener('DOMContentLoaded', initializeAdminAuth);
   } else {
-    initQuoteBuilder();
+    initializeAdminAuth();
   }
 }
 
 function generateQuoteNumber() {
-  if (!quoteState.quoteNumber) {
-    quoteState.quoteNumber = `ERP${Date.now().toString().slice(-8)}`;
-  }
   return quoteState.quoteNumber;
 }
 
-function recordInquiry(productName) {
+async function ensureQuoteNumber() {
+  if (quoteState.quoteNumber) return quoteState.quoteNumber;
+  if (!supabaseClient || !currentAdmin) throw new Error('Authenticated admin session required.');
+  const { data, error } = await supabaseClient.rpc('next_erp_quote_number');
+  if (error) throw error;
+  quoteState.quoteNumber = data;
+  const preview = document.getElementById('quote-number-preview');
+  if (preview) preview.textContent = data;
+  return data;
+}
+
+async function recordInquiry(productName, quantity, uom) {
   updateQuoteMetadata();
-  inquiries.unshift({
-    date: new Date().toISOString(), product: productName,
-    customer: quoteState.customerName, contact: quoteState.customerContact,
-    location: quoteState.deliveryLocation
-  });
+  const { data, error } = await supabaseClient
+    .from('product_inquiries')
+    .insert({
+      product_name: productName, quantity, uom,
+      customer_name: quoteState.customerName,
+      customer_contact: quoteState.customerContact,
+      delivery_location: quoteState.deliveryLocation,
+      created_by: currentAdmin.id
+    })
+    .select('*, admin_profiles(full_name)')
+    .single();
+  if (error) throw error;
+  inquiries.unshift(data);
   inquiries = inquiries.slice(0, 200);
-  localStorage.setItem(INQUIRY_KEY, JSON.stringify(inquiries));
   renderDashboard();
 }
 
-function recordQuotation() {
+async function recordQuotation() {
   updateQuoteMetadata();
-  if (!quoteState.items.length) return;
+  if (!quoteState.items.length || !currentAdmin) return;
+  if (quoteState.savedRecordId) return;
+  await ensureQuoteNumber();
   const total = quoteState.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  quotations.unshift({
-    date: new Date().toISOString(), number: generateQuoteNumber(),
-    customer: quoteState.customerName, contact: quoteState.customerContact,
-    location: quoteState.deliveryLocation, itemCount: quoteState.items.length,
-    total
+  const itemRows = quoteState.items.map(item => ({
+    product_name: item.name,
+    quantity: item.quantity,
+    uom: item.uom || 'PCS',
+    unit_price: item.price,
+    line_total: item.price * item.quantity
+  }));
+  const { data: savedQuote, error: saveError } = await supabaseClient.rpc('create_erp_quotation', {
+    quote_payload: {
+      quote_number: generateQuoteNumber(),
+      customer_name: quoteState.customerName,
+      customer_contact: quoteState.customerContact,
+      delivery_location: quoteState.deliveryLocation,
+      payment_terms: quoteState.paymentTerms,
+      ship_via: quoteState.shipVia,
+      warranty: quoteState.warranty,
+      total,
+      item_count: quoteState.items.length,
+      items: itemRows
+    }
   });
+  if (saveError) throw saveError;
+  quoteState.savedRecordId = savedQuote.id;
+
+  quotations.unshift(savedQuote);
   quotations = quotations.slice(0, 200);
-  localStorage.setItem(QUOTATION_KEY, JSON.stringify(quotations));
   renderDashboard();
 }
 
@@ -657,8 +941,34 @@ function renderDashboard() {
   if (quotationCount) quotationCount.textContent = String(quotations.length);
 
   const inquiryBody = document.getElementById('inquiry-table-body');
-  if (inquiryBody) inquiryBody.innerHTML = inquiries.length ? inquiries.map(record => `<tr><td>${escapeHtml(formatRecordDate(record.date))}</td><td>${escapeHtml(record.product)}</td><td>${escapeHtml(record.customer || 'N/A')}</td><td>${escapeHtml(record.contact || 'N/A')}</td><td>${escapeHtml(record.location || 'N/A')}</td></tr>`).join('') : '<tr><td colspan="5">No product inquiries yet.</td></tr>';
+  if (inquiryBody) inquiryBody.innerHTML = inquiries.length
+    ? inquiries.map(record => `<tr><td>${escapeHtml(formatRecordDate(record.created_at))}</td><td>${escapeHtml(record.product_name)}</td><td>${escapeHtml(record.customer_name || 'N/A')}</td><td>${escapeHtml(record.customer_contact || 'N/A')}</td><td>${escapeHtml(record.delivery_location || 'N/A')}</td><td>${escapeHtml(record.admin_profiles?.full_name || 'Admin')}</td></tr>`).join('')
+    : '<tr><td colspan="6">No product inquiries yet.</td></tr>';
 
   const quotationBody = document.getElementById('quotation-table-body');
-  if (quotationBody) quotationBody.innerHTML = quotations.length ? quotations.map(record => `<tr><td>${escapeHtml(formatRecordDate(record.date))}</td><td>${escapeHtml(record.number)}</td><td>${escapeHtml(record.customer || 'N/A')}</td><td>${escapeHtml(record.itemCount)}</td><td>${formatCurrency(record.total || 0)}</td></tr>`).join('') : '<tr><td colspan="5">No quotations created yet.</td></tr>';
+  if (quotationBody) quotationBody.innerHTML = quotations.length
+    ? quotations.map(record => `<tr><td>${escapeHtml(formatRecordDate(record.created_at))}</td><td>${escapeHtml(record.quote_number)}</td><td>${escapeHtml(record.customer_name || 'N/A')}</td><td>${escapeHtml(record.item_count)}</td><td>${formatCurrency(record.total || 0)}</td><td>${escapeHtml(record.conformed_by || record.admin_profiles?.full_name || 'Admin')}</td></tr>`).join('')
+    : '<tr><td colspan="6">No quotations created yet.</td></tr>';
+
+  const activityBody = document.getElementById('activity-table-body');
+  if (activityBody) activityBody.innerHTML = adminActivities.length
+    ? adminActivities.map(record => `<tr><td>${escapeHtml(record.admin_profiles?.full_name || 'Admin')}</td><td>${escapeHtml(record.activity)}</td><td>${escapeHtml(formatRecordDate(record.created_at))}</td></tr>`).join('')
+    : '<tr><td colspan="3">No admin activity yet.</td></tr>';
+}
+
+function openDashboardModal() {
+  const modal = document.getElementById('dashboard-modal');
+  if (!modal) return;
+  renderDashboard();
+  modal.classList.remove('hidden');
+  modal.setAttribute('aria-hidden', 'false');
+  document.getElementById('close-dashboard-modal')?.focus();
+}
+
+function closeDashboardModal() {
+  const modal = document.getElementById('dashboard-modal');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  modal.setAttribute('aria-hidden', 'true');
+  document.getElementById('open-dashboard-modal')?.focus();
 }
