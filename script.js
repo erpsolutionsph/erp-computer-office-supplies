@@ -131,14 +131,51 @@ function buildQuoteEmailBody() {
   return encodeURIComponent(lines.join('\n'));
 }
 
-function emailQuote() {
+async function emailQuote() {
   updateQuoteMetadata();
   if (!quoteState.items.length) {
     alert('Please add at least one item before emailing.');
     return;
   }
-  const subject = encodeURIComponent('ERP Quotation');
-  window.location.href = `mailto:erpsolutionsph@gmail.com?subject=${subject}&body=${buildQuoteEmailBody()}`;
+
+  const doc = buildPdfQuote();
+  if (!doc) return;
+
+  const filename = `ERP-Quotation-${new Date().toISOString().slice(0, 10)}.pdf`;
+
+  // Browsers can attach a locally generated PDF only through the native share sheet.
+  // Mailto links cannot attach files or control any chosen email account.
+  try {
+    const blob = doc.output('blob');
+    const file = typeof File === 'function'
+      ? new File([blob], filename, { type: 'application/pdf' })
+      : null;
+
+    if (file && navigator.share) {
+      let canShareFile = true;
+      if (navigator.canShare) {
+        canShareFile = navigator.canShare({ files: [file] });
+      }
+      if (canShareFile) {
+        try {
+          await navigator.share({
+            title: 'ERP Official Quotation',
+            text: 'Please find my ERP quotation attached.',
+            files: [file]
+          });
+          return;
+        } catch (shareError) {
+          if (shareError?.name === 'AbortError') return;
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('Native PDF sharing is unavailable:', error);
+  }
+
+  const subject = encodeURIComponent('ERP Official Quotation');
+  const body = buildQuoteEmailBody();
+  window.location.href = `mailto:erpsolutionsph@gmail.com?subject=${subject}&body=${body}`;
 }
 
 function drawWrappedText(doc, text, x, y, maxWidth, lineHeight) {
@@ -152,69 +189,152 @@ function buildPdfQuote() {
     alert('The PDF tool could not load. Please refresh and try again.');
     return null;
   }
+
   const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = 40;
-  let y = 72;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 42;
+  const contentWidth = pageWidth - (margin * 2);
+  const navy = [15, 53, 94];
+  const blue = [31, 111, 176];
+  const paleBlue = [235, 243, 250];
+  const dark = [36, 44, 54];
+  const gray = [112, 123, 135];
+  const line = [210, 216, 223];
+  let y = 0;
 
-  doc.setFillColor(17, 89, 152);
-  doc.rect(0, 0, pageWidth, 110, 'F');
+  doc.setFillColor(...navy);
+  doc.rect(0, 0, pageWidth, 118, 'F');
+  doc.setFillColor(...blue);
+  doc.rect(0, 118, pageWidth, 7, 'F');
+
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(19);
-  doc.text('ERP COMPUTER & OFFICE SUPPLIES SERVICES', margin, 48);
-  doc.setFontSize(12);
-  doc.text('OFFICIAL QUOTATION', margin, 72);
-
-  y = 138;
-  doc.setTextColor(40, 40, 40);
-  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(16);
+  doc.text('ERP COMPUTER & OFFICE', margin, 48);
+  doc.text('SUPPLIES SERVICES', margin, 68);
   doc.setFontSize(10);
-  doc.text(`Date: ${new Date().toLocaleDateString('en-PH')}`, margin, y);
-  doc.text(`Quotation #: ERP${Date.now().toString().slice(-8)}`, margin, y + 18);
-  y += 45;
-  doc.setFont('helvetica', 'bold');
-  doc.text('Prepared for:', margin, y);
   doc.setFont('helvetica', 'normal');
-  y = drawWrappedText(doc, quoteState.customerName || 'Not specified', margin + 78, y, 220, 14);
-  doc.text(`Contact: ${quoteState.customerContact || 'Not specified'}`, margin, y + 8);
-  doc.text(`Delivery: ${quoteState.deliveryLocation || 'Not specified'}`, margin, y + 24);
-  y += 58;
+  doc.text('Technology  |  Office Equipment  |  Support', margin, 91);
 
-  doc.setFillColor(225, 235, 245);
-  doc.rect(margin, y, pageWidth - margin * 2, 26, 'F');
   doc.setFont('helvetica', 'bold');
-  doc.text('Item', margin + 8, y + 17);
-  doc.text('Qty', margin + 280, y + 17);
-  doc.text('Unit Price', margin + 330, y + 17);
-  doc.text('Total', margin + 430, y + 17);
-  y += 38;
-
-  let total = 0;
+  doc.setFontSize(23);
+  doc.text('QUOTATION', pageWidth - margin, 54, { align: 'right' });
+  doc.setFontSize(10);
   doc.setFont('helvetica', 'normal');
-  quoteState.items.forEach(item => {
+  doc.text(`Quotation No. ERP${Date.now().toString().slice(-8)}`, pageWidth - margin, 76, { align: 'right' });
+  doc.text(`Date: ${new Date().toLocaleDateString('en-PH')}`, pageWidth - margin, 92, { align: 'right' });
+
+  y = 151;
+  doc.setTextColor(...gray);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('PREPARED FOR', margin, y);
+
+  y += 20;
+  doc.setTextColor(...dark);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  y = drawWrappedText(doc, quoteState.customerName || 'Valued Customer', margin, y, 260, 14);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`Contact: ${quoteState.customerContact || 'Not specified'}`, margin, y + 5);
+  doc.text(`Delivery: ${quoteState.deliveryLocation || 'Not specified'}`, margin, y + 21);
+
+  const summaryX = pageWidth - margin - 205;
+  doc.setFillColor(...paleBlue);
+  doc.roundedRect(summaryX, 145, 205, 82, 6, 6, 'F');
+  doc.setTextColor(...gray);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('QUOTATION SUMMARY', summaryX + 14, 166);
+  doc.setTextColor(...dark);
+  doc.setFontSize(11);
+  doc.text(`${quoteState.items.length} item${quoteState.items.length === 1 ? '' : 's'}`, summaryX + 14, 188);
+
+  const grandTotal = quoteState.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  doc.setTextColor(...navy);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(formatCurrency(grandTotal), summaryX + 14, 212);
+
+  y = 263;
+  const tableX = margin;
+  const tableWidth = contentWidth;
+  const qtyX = tableX + tableWidth - 255;
+  const unitX = tableX + tableWidth - 160;
+  const totalX = tableX + tableWidth - 18;
+
+  doc.setFillColor(...navy);
+  doc.roundedRect(tableX, y, tableWidth, 30, 4, 4, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('DESCRIPTION', tableX + 12, y + 19);
+  doc.text('QTY', qtyX - 8, y + 19, { align: 'right' });
+  doc.text('UNIT PRICE', unitX - 8, y + 19, { align: 'right' });
+  doc.text('AMOUNT', totalX - 12, y + 19, { align: 'right' });
+
+  y += 30;
+  doc.setTextColor(...dark);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+
+  quoteState.items.forEach((item, index) => {
     const lineTotal = item.price * item.quantity;
-    total += lineTotal;
-    y = drawWrappedText(doc, item.name, margin + 8, y, 260, 12);
-    doc.text(String(item.quantity), margin + 280, y - 12);
-    doc.text(formatCurrency(item.price), margin + 330, y - 12);
-    doc.text(formatCurrency(lineTotal), margin + 430, y - 12);
-    y += 18;
+    if (y > pageHeight - 150) {
+      doc.addPage();
+      y = 50;
+    }
+
+    const descriptionLines = doc.splitTextToSize(item.name, 245);
+    const rowHeight = Math.max(42, descriptionLines.length * 11 + 20);
+
+    if (index % 2 === 0) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(tableX, y, tableWidth, rowHeight, 'F');
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.text(descriptionLines, tableX + 12, y + 22);
+    doc.setFont('helvetica', 'normal');
+    doc.text(String(item.quantity), qtyX - 8, y + 22, { align: 'right' });
+    doc.text(formatCurrency(item.price), unitX - 8, y + 22, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.text(formatCurrency(lineTotal), totalX - 12, y + 22, { align: 'right' });
+
+    doc.setDrawColor(...line);
+    doc.line(tableX, y + rowHeight, tableX + tableWidth, y + rowHeight);
+    y += rowHeight;
   });
 
-  doc.setDrawColor(180, 180, 180);
-  doc.line(margin, y, pageWidth - margin, y);
-  y += 24;
+  y += 20;
+  const totalBoxX = pageWidth - margin - 210;
+  doc.setFillColor(...paleBlue);
+  doc.roundedRect(totalBoxX, y, 210, 58, 5, 5, 'F');
+  doc.setTextColor(...gray);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.text(`Estimated total: ${formatCurrency(total)}`, margin + 300, y);
-
-  y += 50;
   doc.setFontSize(9);
+  doc.text('ESTIMATED TOTAL', totalBoxX + 14, y + 20);
+  doc.setTextColor(...navy);
+  doc.setFontSize(15);
+  doc.text(formatCurrency(grandTotal), totalBoxX + 196, y + 43, { align: 'right' });
+
+  const footerY = pageHeight - 70;
+  doc.setDrawColor(...line);
+  doc.line(margin, footerY - 10, pageWidth - margin, footerY - 10);
+  doc.setTextColor(...dark);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('ERP COMPUTER & OFFICE SUPPLIES SERVICES', margin, footerY + 8);
   doc.setFont('helvetica', 'normal');
-  doc.text('ERP Computer & Office Supplies Services', margin, y);
-  doc.text('0966 992 265 / 0927 172 2715', margin, y + 14);
-  doc.text('erpsolutionsph@gmail.com', margin, y + 28);
+  doc.setTextColor(...gray);
+  doc.setFontSize(8);
+  doc.text('B9 L33 Fluorite St., Futura Homes, San Vicente, San Pedro, Laguna', margin, footerY + 24);
+  doc.text('0966 992 265  |  0927 172 2715  |  erpsolutionsph@gmail.com', margin, footerY + 38);
+  doc.text('Thank you for your business.', pageWidth - margin, footerY + 38, { align: 'right' });
+
   return doc;
 }
 
