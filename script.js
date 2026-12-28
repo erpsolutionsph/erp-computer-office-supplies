@@ -231,18 +231,58 @@ async function downloadQuote() {
 
   try {
     const blob = doc.output('blob');
+    const file = typeof File === 'function' ? new File([blob], filename, { type: 'application/pdf' }) : null;
+
+    // Native share sheets let phones save PDFs to Files, Downloads, Drive, or apps.
+    if (file && navigator.share) {
+      let supportsFiles = true;
+      if (navigator.canShare) {
+        supportsFiles = navigator.canShare({ files: [file] });
+      }
+      if (supportsFiles) {
+        try {
+          await navigator.share({
+            title: 'ERP Quotation',
+            text: 'ERP Computer & Office Supplies Services quotation',
+            files: [file]
+          });
+          return;
+        } catch (shareError) {
+          if (shareError?.name === 'AbortError') return;
+        }
+      }
+    }
+
     const url = URL.createObjectURL(blob);
+
+    // iOS browsers do not consistently honor the download attribute.
+    // Open the PDF so it can be saved through the browser's Share/Save option.
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isIOS) {
+      window.open(url, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      return;
+    }
+
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
-    link.style.display = 'none';
+    link.rel = 'noopener';
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   } catch (error) {
-    // Final fallback for browsers that block downloads from blob URLs.
-    doc.save(filename);
+    console.error('PDF download failed:', error);
+
+    // Last-resort fallback: open the PDF document instead of hiding the failure.
+    try {
+      const dataUri = doc.output('datauristring');
+      window.open(dataUri, '_blank', 'noopener');
+    } catch (_) {
+      alert('Your browser blocked the PDF. Open this page in Chrome or Safari and try again.');
+    }
   }
 }
 
